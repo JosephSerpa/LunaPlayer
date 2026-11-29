@@ -58,15 +58,43 @@ class EqualizerEngine(private val context: Context) {
         }
         _global.value = on
         prefs.edit().putBoolean(KEY_GLOBAL, on).apply()
-        processor.setSettings(forProcessor(_settings.value))
+        push(_settings.value)
         return true
     }
 
     // El procesador propio se aparta si el global ya ecualiza todo (si no, la app sonaría ecualizada dos veces).
     private fun forProcessor(s: EqSettings) = if (_global.value) s.copy(enabled = false) else s
 
+    // --- Filtros que suenan ----------------------------------------------------
+    // Paramétrico sumando: los puntos tal cual (como siempre). Mezclas o pluma: la curva se imita con
+    // un juego de filtros, calculado aparte para no trabar la interfaz mientras se arrastra.
+
+    private val fitExec = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "luna-eq-fit").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
+    }
+    private val fitVersion = java.util.concurrent.atomic.AtomicInteger()
+    private val _fitted = MutableStateFlow<List<EqBand>?>(null)
+    /** Filtros que imitan la curva (null si se usan los puntos tal cual). Para dibujar la curva real. */
+    val fitted: StateFlow<List<EqBand>?> = _fitted.asStateFlow()
+
+    private fun push(s: EqSettings) {
+        val v = fitVersion.incrementAndGet()
+        if (EqMath.isExact(s)) {
+            processor.setSettings(forProcessor(s), EqMath.exactFilters(s))
+            _fitted.value = null
+            return
+        }
+        fitExec.execute {
+            if (v != fitVersion.get()) return@execute
+            val f = runCatching { EqFit.fit(s) }.getOrDefault(emptyList())
+            if (v != fitVersion.get()) return@execute
+            processor.setSettings(forProcessor(s), f)
+            _fitted.value = f
+        }
+    }
+
     init {
-        processor.setSettings(_settings.value)
+        push(_settings.value)
         // Con el modo DAP encendido no se engancha el ecualizador global (la app no toca el audio).
         // Si estaba activado la última vez, se vuelve a enganchar al arrancar.
         if (prefs.getBoolean(KEY_GLOBAL, false) && !DapMode.active) setGlobal(true)
@@ -75,7 +103,7 @@ class EqualizerEngine(private val context: Context) {
     private fun update(transform: (EqSettings) -> EqSettings) {
         val next = transform(_settings.value)
         _settings.value = next
-        processor.setSettings(forProcessor(next))
+        push(next)
         if (_global.value) globalEq.apply(next)
         scheduleSave()
     }
@@ -121,6 +149,97 @@ class EqualizerEngine(private val context: Context) {
         }
     }
 
+    // --- Mezcla por capas ------------------------------------------------------
+
+    fun setBlend(index: Int, blend: BlendMode) =
+        update { s -> s.withBand(index) { it.copy(blend = blend) } }
+
+    fun setOpacity(index: Int, opacity: Float) =
+        update { s -> s.withBand(index) { it.copy(opacity = opacity.coerceIn(0f, 1f)) } }
+
+    /** Sube (-1) o baja (+1) un punto de capa. Devuelve su nuevo índice. */
+    fun moveBand(index: Int, delta: Int): Int {
+        val bands = _settings.value.bands
+        val to = (index + delta).coerceIn(0, bands.lastIndex)
+        if (to == index || index !in bands.indices) return index
+        update { s ->
+            val l = s.bands.toMutableList()
+            val b = l.removeAt(index); l.add(to, b)
+            s.copy(bands = l, preset = nameAfterEdit(s))
+        }
+        return to
+    }
+
+    // --- Pluma (curva libre) ----------------------------------------------------
+
+    fun setMode(mode: EqMode) = update { it.copy(mode = mode, preset = nameAfterEdit(it)) }
+
+    private fun EqSettings.withPen(index: Int, change: (PenPoint) -> PenPoint): EqSettings =
+        copy(pen = pen.mapIndexed { i, p -> if (i == index) change(p) else p }, preset = nameAfterEdit(this))
+
+    /** Añade un punto a la línea. Devuelve su índice (o -1 si ya hay demasiados o choca con otro). */
+    fun addPenPoint(hz: Float, db: Float): Int {
+        val s = _settings.value
+        if (s.pen.size >= PEN_MAX_POINTS) return -1
+        val f = hz.coerceIn(FREQ_MIN, FREQ_MAX)
+        if (s.pen.any { kotlin.math.abs(ln(it.freqHz / f)) < PEN_MIN_GAP }) return -1
+        val p = PenPoint(f, db.coerceIn(EQ_MIN_DB, EQ_MAX_DB))
+        val list = (s.pen + p).sortedBy { it.freqHz }
+        update { it.copy(pen = list, preset = nameAfterEdit(it)) }
+        return list.indexOf(p)
+    }
+
+    /** Mueve un punto de la línea; no puede pasar a sus vecinos (así el orden se mantiene). */
+    fun movePenPoint(index: Int, hz: Float, db: Float) = update { s ->
+        val lo = s.pen.getOrNull(index - 1)?.freqHz?.let { it * kotlin.math.exp(PEN_MIN_GAP).toFloat() } ?: FREQ_MIN
+        val hi = s.pen.getOrNull(index + 1)?.freqHz?.let { it / kotlin.math.exp(PEN_MIN_GAP).toFloat() } ?: FREQ_MAX
+        s.withPen(index) { it.copy(freqHz = hz.coerceIn(lo, maxOf(lo, hi)), gainDb = db.coerceIn(EQ_MIN_DB, EQ_MAX_DB)) }
+    }
+
+    /** Mueve una manija ([out] = la de la derecha). En un punto suave, la otra se mueve en espejo. */
+    fun setPenHandle(index: Int, out: Boolean, dxOct: Float, dyDb: Float) = update { s ->
+        s.withPen(index) { p ->
+            val dx = if (out) dxOct.coerceIn(0.02f, 4f) else dxOct.coerceIn(-4f, -0.02f)
+            val dy = dyDb.coerceIn(-40f, 40f)
+            when {
+                p.kind == PenKind.SMOOTH && out -> p.copy(outDx = dx, outDy = dy, inDx = -dx, inDy = -dy)
+                p.kind == PenKind.SMOOTH -> p.copy(inDx = dx, inDy = dy, outDx = -dx, outDy = -dy)
+                out -> p.copy(outDx = dx, outDy = dy, kind = PenKind.FREE)
+                else -> p.copy(inDx = dx, inDy = dy, kind = PenKind.FREE)
+            }
+        }
+    }
+
+    fun setPenKind(index: Int, kind: PenKind) = update { s ->
+        s.withPen(index) { p ->
+            when (kind) {
+                // Al pasar a suave, las manijas quedan alineadas (en espejo de la de salida).
+                PenKind.SMOOTH -> {
+                    val dx = if (p.outDx > 0.02f) p.outDx else PEN_HANDLE_OCT
+                    p.copy(kind = kind, outDx = dx, outDy = p.outDy, inDx = -dx, inDy = -p.outDy)
+                }
+                else -> p.copy(kind = kind)
+            }
+        }
+    }
+
+    fun removePenPoint(index: Int) = update { s ->
+        s.copy(pen = s.pen.filterIndexed { i, _ -> i != index }, preset = nameAfterEdit(s))
+    }
+
+    fun clearPen() = update { it.copy(pen = emptyList(), preset = nameAfterEdit(it)) }
+
+    /** Pasa la curva paramétrica actual a la pluma, como punto de partida para dibujar. */
+    fun penFromParametric() = update { s ->
+        val freqs = doubleArrayOf(30.0, 80.0, 200.0, 500.0, 1200.0, 3000.0, 7000.0, 16000.0)
+        val c = EqMath.layeredCurve(s.bands, freqs)
+        s.copy(
+            mode = EqMode.PEN,
+            pen = freqs.indices.map { PenPoint(freqs[it].toFloat(), c[it].toFloat().coerceIn(EQ_MIN_DB, EQ_MAX_DB)) },
+            preset = nameAfterEdit(s)
+        )
+    }
+
     /** Añade un punto (máximo 7) en el hueco más grande de la curva. Devuelve su índice o -1. */
     fun addBand(): Int {
         val current = _settings.value
@@ -150,7 +269,7 @@ class EqualizerEngine(private val context: Context) {
     }
 
     fun applyPreset(preset: EqPreset) =
-        update { it.copy(bands = defaultBands(preset.gains), preset = preset.name) }
+        update { it.copy(bands = defaultBands(preset.gains), preset = preset.name, mode = EqMode.PARAMETRIC) }
 
     // --- Perfiles propios ------------------------------------------------------
 
@@ -338,7 +457,7 @@ class EqualizerEngine(private val context: Context) {
     }
 
     fun resetAll() = update {
-        EqSettings(enabled = it.enabled, preampDb = 0f, bands = defaultBands(), preset = "Plano", boostDb = 0f, limiter = it.limiter)
+        EqSettings(enabled = it.enabled, preampDb = 0f, bands = defaultBands(), preset = "Plano", boostDb = 0f, limiter = it.limiter, mode = it.mode)
     }
 
     // --- Persistencia -------------------------------------------------------
@@ -363,9 +482,11 @@ class EqualizerEngine(private val context: Context) {
         append(if (s.enabled) "1" else "0").append(';')
         append(s.preampDb).append(';')
         append(s.preset.replace(";", "").replace("|", "")).append(';')
-        append(s.bands.joinToString("|") { "${it.freqHz},${it.gainDb},${it.q},${it.type.name}" }).append(';')
+        append(s.bands.joinToString("|") { "${it.freqHz},${it.gainDb},${it.q},${it.type.name},${it.blend.name},${it.opacity}" }).append(';')
         append(s.boostDb).append(';')
-        append(if (s.limiter) "1" else "0")
+        append(if (s.limiter) "1" else "0").append(';')
+        append(s.mode.name).append(';')
+        append(s.pen.joinToString("|") { "${it.freqHz},${it.gainDb},${it.kind.name},${it.inDx},${it.inDy},${it.outDx},${it.outDy}" })
     }
 
     private fun decode(raw: String?): EqSettings {
@@ -380,9 +501,24 @@ class EqualizerEngine(private val context: Context) {
                     gainDb = v[1].toFloat().coerceIn(EQ_MIN_DB, EQ_MAX_DB),
                     q = v[2].toFloat().coerceIn(Q_MIN, Q_MAX),
                     type = v.getOrNull(3)?.let { n -> runCatching { FilterType.valueOf(n) }.getOrNull() }
-                        ?: FilterType.PEAK
+                        ?: FilterType.PEAK,
+                    blend = v.getOrNull(4)?.let { n -> runCatching { BlendMode.valueOf(n) }.getOrNull() }
+                        ?: BlendMode.ADD,
+                    opacity = v.getOrNull(5)?.toFloatOrNull()?.coerceIn(0f, 1f) ?: 1f
                 )
             }
+            val penText = parts.getOrNull(7).orEmpty()
+            val pen = if (penText.isBlank()) emptyList() else penText.split('|').mapNotNull { text ->
+                val v = text.split(',')
+                runCatching {
+                    PenPoint(
+                        freqHz = v[0].toFloat().coerceIn(FREQ_MIN, FREQ_MAX),
+                        gainDb = v[1].toFloat().coerceIn(EQ_MIN_DB, EQ_MAX_DB),
+                        kind = runCatching { PenKind.valueOf(v[2]) }.getOrDefault(PenKind.SMOOTH),
+                        inDx = v[3].toFloat(), inDy = v[4].toFloat(), outDx = v[5].toFloat(), outDy = v[6].toFloat()
+                    )
+                }.getOrNull()
+            }.sortedBy { it.freqHz }.take(PEN_MAX_POINTS)
             require(bands.size in EQ_MIN_BANDS..EQ_BANDS)
             EqSettings(
                 enabled = parts[0] == "1",
@@ -390,7 +526,9 @@ class EqualizerEngine(private val context: Context) {
                 bands = bands,
                 preset = parts[2].ifBlank { CUSTOM },
                 boostDb = parts.getOrNull(4)?.toFloatOrNull()?.coerceIn(0f, BOOST_MAX_DB) ?: 0f,
-                limiter = parts.getOrNull(5) != "0"
+                limiter = parts.getOrNull(5) != "0",
+                mode = parts.getOrNull(6)?.let { n -> runCatching { EqMode.valueOf(n) }.getOrNull() } ?: EqMode.PARAMETRIC,
+                pen = pen
             )
         }.getOrElse { EqSettings() }
     }
@@ -404,6 +542,8 @@ class EqualizerEngine(private val context: Context) {
         const val KEY_ASSIGN = "assign_v1"
         const val KEY_AUTOSAVE = "autosave_v1"
         const val CUSTOM = "Personalizado"
+        /** Separación mínima entre puntos de la pluma (en logaritmo natural de la frecuencia, ~1/12 de octava). */
+        const val PEN_MIN_GAP = 0.058
     }
 }
 

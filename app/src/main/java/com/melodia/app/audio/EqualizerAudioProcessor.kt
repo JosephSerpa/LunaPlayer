@@ -20,6 +20,8 @@ import kotlin.math.tanh
 class EqualizerAudioProcessor : SafeAudioProcessor() {
 
     @Volatile private var settings = EqSettings()
+    /** Filtros que suenan: los puntos tal cual o los que imitan la curva (mezclas y pluma). */
+    @Volatile private var filters: List<EqBand> = emptyList()
     @Volatile private var version = 0
     private var appliedVersion = -1
 
@@ -27,8 +29,8 @@ class EqualizerAudioProcessor : SafeAudioProcessor() {
     private var channels = 0
     private var encoding = C.ENCODING_INVALID
 
-    private val coeffs = Array(EQ_BANDS) { DoubleArray(5) }
-    private val bandActive = BooleanArray(EQ_BANDS)
+    private val coeffs = Array(MAX_FILTERS) { DoubleArray(5) }
+    private val bandActive = BooleanArray(MAX_FILTERS)
     private var preamp = 1.0
     private var limiterOn = true
 
@@ -36,8 +38,9 @@ class EqualizerAudioProcessor : SafeAudioProcessor() {
     private var state = DoubleArray(0)
 
     /** Se llama desde la interfaz; el cambio se aplica en el siguiente bloque de audio. */
-    fun setSettings(newSettings: EqSettings) {
+    fun setSettings(newSettings: EqSettings, newFilters: List<EqBand>) {
         settings = newSettings
+        filters = newFilters
         version += 1
     }
 
@@ -54,7 +57,7 @@ class EqualizerAudioProcessor : SafeAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate
         channels = inputAudioFormat.channelCount
         encoding = inputAudioFormat.encoding
-        state = DoubleArray(channels * EQ_BANDS * 2)
+        state = DoubleArray(channels * MAX_FILTERS * 2)
         appliedVersion = -1
         return inputAudioFormat
     }
@@ -111,9 +114,10 @@ class EqualizerAudioProcessor : SafeAudioProcessor() {
     private fun updateCoefficients(s: EqSettings) {
         preamp = 10.0.pow((s.preampDb + s.boostDb) / 20.0)
         limiterOn = s.limiter
-        for (b in 0 until EQ_BANDS) {
-            val band = s.bands.getOrNull(b)
-            if (band == null || !EqMath.isActive(band)) {
+        val list = filters
+        for (b in 0 until MAX_FILTERS) {
+            val band = list.getOrNull(b)
+            if (band == null || kotlin.math.abs(band.gainDb) < 0.01f && band.type.usesGain) {
                 bandActive[b] = false
             } else {
                 bandActive[b] = true
@@ -126,8 +130,8 @@ class EqualizerAudioProcessor : SafeAudioProcessor() {
     /** Pasa una muestra por las 7 bandas en cascada (forma transpuesta II). */
     private fun filter(channel: Int, input: Double): Double {
         var x = input
-        var base = channel * EQ_BANDS * 2
-        for (b in 0 until EQ_BANDS) {
+        var base = channel * MAX_FILTERS * 2
+        for (b in 0 until MAX_FILTERS) {
             if (bandActive[b]) {
                 val k = coeffs[b]
                 val z1 = state[base]

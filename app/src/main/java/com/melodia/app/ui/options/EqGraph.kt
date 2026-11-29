@@ -46,20 +46,20 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-private val LOG_MIN = log10(GRAPH_MIN_HZ).toFloat()
-private val LOG_MAX = log10(GRAPH_MAX_HZ).toFloat()
-private val FREQS = EqMath.logFrequencies(180)
+internal val LOG_MIN = log10(GRAPH_MIN_HZ).toFloat()
+internal val LOG_MAX = log10(GRAPH_MAX_HZ).toFloat()
+internal val FREQS = EqMath.logFrequencies(180)
 
-private fun freqToX(f: Float, w: Float): Float =
+internal fun freqToX(f: Float, w: Float): Float =
     (log10(f.toDouble()).toFloat() - LOG_MIN) / (LOG_MAX - LOG_MIN) * w
 
-private fun xToFreq(x: Float, w: Float): Float =
+internal fun xToFreq(x: Float, w: Float): Float =
     10.0.pow((LOG_MIN + (x / w) * (LOG_MAX - LOG_MIN)).toDouble()).toFloat()
 
-private fun gainToY(g: Float, h: Float): Float =
+internal fun gainToY(g: Float, h: Float): Float =
     (1f - (g - EQ_MIN_DB) / (EQ_MAX_DB - EQ_MIN_DB)) * h
 
-private fun yToGain(y: Float, h: Float): Float {
+internal fun yToGain(y: Float, h: Float): Float {
     val g = EQ_MIN_DB + (1f - y / h) * (EQ_MAX_DB - EQ_MIN_DB)
     return ((g * 2f).roundToInt() / 2f).coerceIn(EQ_MIN_DB, EQ_MAX_DB)
 }
@@ -79,7 +79,9 @@ fun EqGraph(
     /** Desplazamiento horizontal actual (la gráfica puede ser más ancha que la pantalla): fija las etiquetas de dB. */
     scrollX: () -> Int = { 0 },
     /** 0..1: cuánto se nota la curva (al encender el ecualizador sube desde la línea de 0 dB). */
-    power: () -> Float = { 1f }
+    power: () -> Float = { 1f },
+    /** Filtros que imitan la curva (mezclas): se dibuja tenue cómo suena de verdad. */
+    fitted: List<com.melodia.app.audio.EqBand>? = null
 ) {
     val accent = accentColor
     val inkC = ink
@@ -97,6 +99,9 @@ fun EqGraph(
     var dragging by remember { mutableStateOf(-1) }
 
     val total = remember(settings) { EqMath.totalCurve(settings, FREQS) }
+    val real = remember(fitted, settings.preampDb) {
+        fitted?.let { f -> EqMath.cascadeCurve(f, FREQS).also { c -> for (i in c.indices) c[i] += settings.preampDb } }
+    }
     val selectedBand = remember(settings, selected) {
         settings.bands.getOrNull(selected)?.let { EqMath.bandCurve(it, FREQS) }
     }
@@ -212,6 +217,7 @@ fun EqGraph(
             line, accent,
             style = Stroke(3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
+        drawRealCurve(real, power(), inkC)
 
         // --- Puntos del ecualizador ---
         settings.bands.forEachIndexed { i, b ->
@@ -394,7 +400,9 @@ fun EqOverview(
         drawPath(fill, Brush.verticalGradient(listOf(accent.copy(alpha = 0.4f), accent.copy(alpha = 0.04f)), startY = 0f, endY = h))
         drawPath(line, accent, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
 
-        settings.bands.forEach { b ->
+        if (settings.mode == com.melodia.app.audio.EqMode.PEN) settings.pen.forEach { p ->
+            drawCircle(accent, 3.dp.toPx(), Offset(freqToX(p.freqHz, w), gainToY(p.gainDb, h)))
+        } else settings.bands.forEach { b ->
             val p = Offset(freqToX(b.freqHz, w), gainToY(if (b.type.usesGain) b.gainDb else 0f, h))
             drawCircle(accent, 3.dp.toPx(), p)
         }
@@ -419,3 +427,23 @@ fun EqOverview(
 
 /** Radio de las esquinas de la vista general (la franja y su recuadro usan el mismo). */
 val OVERVIEW_RADIUS = 16.dp
+
+
+/** Curva real (filtros que la imitan), punteada y tenue sobre la curva pedida. */
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawRealCurve(real: DoubleArray?, power: Float, inkC: Color) {
+    if (real == null) return
+    val w = size.width; val h = size.height
+    val path = Path()
+    for (k in FREQS.indices) {
+        val x = k / (FREQS.size - 1f) * w
+        val y = gainToY((real[k].toFloat() * power).coerceIn(EQ_MIN_DB, EQ_MAX_DB), h)
+        if (k == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    drawPath(
+        path, inkC.copy(alpha = 0.55f),
+        style = Stroke(
+            1.5.dp.toPx(), cap = StrokeCap.Round,
+            pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))
+        )
+    )
+}

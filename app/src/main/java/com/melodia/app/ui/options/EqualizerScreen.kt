@@ -34,6 +34,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.runtime.LaunchedEffect
@@ -139,6 +142,10 @@ fun EqualizerScreen(
     // Con 0 puntos no hay ninguno seleccionado.
     val selected = if (settings.bands.isEmpty()) -1 else selectedRaw.coerceIn(0, settings.bands.lastIndex)
     val band = settings.bands.getOrNull(selected)
+    val penMode = settings.mode == com.melodia.app.audio.EqMode.PEN
+    var penSelRaw by rememberSaveable { mutableStateOf(0) }
+    val penSel = if (settings.pen.isEmpty()) -1 else penSelRaw.coerceIn(0, settings.pen.lastIndex)
+    val fitted by eq.fitted.collectAsState()
     // Punto más alto de la curva total (con la ganancia general): si es muy alto, la barra se pone roja.
     val peakDb = remember(settings) {
         (EqMath.totalCurve(settings, EqMath.logFrequencies(120)).maxOrNull()?.toFloat() ?: 0f) + settings.boostDb
@@ -175,26 +182,53 @@ fun EqualizerScreen(
 
             Spacer(Modifier.height(12.dp))
 
+            // Forma de ecualizar: puntos paramétricos o línea dibujada con la pluma.
+            EqModeSwitch(
+                mode = settings.mode,
+                onMode = { m ->
+                    if (m == com.melodia.app.audio.EqMode.PEN && settings.pen.isEmpty()) eq.penFromParametric()
+                    else eq.setMode(m)
+                },
+                modifier = Modifier.alpha(if (settings.enabled) 1f else 0.4f)
+            )
+
+            Spacer(Modifier.height(12.dp))
+
             // Puntos (agregar/quitar) a la izquierda y autoguardado a la derecha, justo sobre la gráfica.
             val autoSave by eq.autoSave.collectAsState()
             Row(
                 Modifier.alpha(if (settings.enabled) 1f else 0.4f),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val canAdd = settings.bands.size < EQ_BANDS
-                val canRemove = settings.bands.size > EQ_MIN_BANDS
+                val canAdd = if (penMode) settings.pen.size < com.melodia.app.audio.PEN_MAX_POINTS else settings.bands.size < EQ_BANDS
+                val canRemove = if (penMode) penSel >= 0 else settings.bands.size > EQ_MIN_BANDS
                 PointButton(
                     icon = Icons.Rounded.Remove, description = Str.get(R.string.eq_remove_curve),
                     enabled = canRemove, filled = false,
-                    onClick = { if (selected >= 0) eq.removeBand(selected) }
+                    onClick = {
+                        if (penMode) { if (penSel >= 0) eq.removePenPoint(penSel) }
+                        else if (selected >= 0) eq.removeBand(selected)
+                    }
                 )
                 Spacer(Modifier.width(8.dp))
                 PointButton(
                     icon = Icons.Rounded.Add, description = Str.get(R.string.eq_add_curve),
                     enabled = canAdd, filled = true,
-                    onClick = { val i = eq.addBand(); if (i >= 0) selectedRaw = i }
+                    onClick = {
+                        if (penMode) {
+                            // En el hueco más grande de la línea, sobre la propia línea.
+                            val fs = (settings.pen.map { it.freqHz.toDouble() } + listOf(GRAPH_MIN_HZ, GRAPH_MAX_HZ)).sorted()
+                            var mid = 1000.0; var gap = -1.0
+                            for (k in 0 until fs.size - 1) {
+                                val g = kotlin.math.ln(fs[k + 1] / fs[k])
+                                if (g > gap) { gap = g; mid = kotlin.math.sqrt(fs[k] * fs[k + 1]) }
+                            }
+                            val db = com.melodia.app.audio.EqMath.penCurve(settings.pen, doubleArrayOf(mid))[0].toFloat()
+                            val i = eq.addPenPoint(mid.toFloat(), db); if (i >= 0) penSelRaw = i
+                        } else { val i = eq.addBand(); if (i >= 0) selectedRaw = i }
+                    }
                 )
-                HelpBadge(Str.get(R.string.eq_help), Modifier.padding(start = 6.dp))
+                HelpBadge(Str.get(if (penMode) R.string.pen_help else R.string.eq_help), Modifier.padding(start = 6.dp))
                 Spacer(Modifier.weight(1f))
                 Checkbox(
                     checked = autoSave,
@@ -249,8 +283,9 @@ fun EqualizerScreen(
                         val margin = with(density) { 44.dp.toPx() }
 
                         // Si el punto elegido queda fuera de la vista, se desliza hasta centrarlo.
-                        LaunchedEffect(selected, settings.bands.size, viewportPx) {
-                            val b = settings.bands.getOrNull(selected) ?: return@LaunchedEffect
+                        LaunchedEffect(selected, penSel, penMode, settings.bands.size, viewportPx) {
+                            val b = (if (penMode) settings.pen.getOrNull(penSel)?.let { EqBand(it.freqHz, 0f, 1f) }
+                                else settings.bands.getOrNull(selected)) ?: return@LaunchedEffect
                             snapshotFlow { scroll.maxValue }.first { it in 1 until Int.MAX_VALUE }
                             val lo = kotlin.math.log10(GRAPH_MIN_HZ)
                             val hi = kotlin.math.log10(GRAPH_MAX_HZ)
@@ -262,14 +297,26 @@ fun EqualizerScreen(
                         }
 
                         Box(Modifier.fillMaxSize().horizontalScroll(scroll)) {
-                            EqGraph(
+                            if (penMode) PenGraph(
+                                settings = settings,
+                                selected = penSel,
+                                onSelect = { penSelRaw = it },
+                                onAdd = { hz, db -> val i = eq.addPenPoint(hz, db); if (i >= 0) penSelRaw = i },
+                                onMove = { i, hz, db -> eq.movePenPoint(i, hz, db) },
+                                onHandle = { i, out, dx, dy -> eq.setPenHandle(i, out, dx, dy) },
+                                modifier = Modifier.width(viewport * 2).fillMaxHeight(),
+                                scrollX = { scroll.value },
+                                power = { power },
+                                fitted = fitted
+                            ) else EqGraph(
                                 settings = settings,
                                 selected = selected,
                                 onSelect = { selectedRaw = it },
                                 onBandDrag = { i, hz, db -> eq.setFrequencyAndGain(i, hz, db) },
                                 modifier = Modifier.width(viewport * 2).fillMaxHeight(),
                                 scrollX = { scroll.value },
-                                power = { power }
+                                power = { power },
+                                fitted = fitted
                             )
                         }
 
@@ -304,7 +351,9 @@ fun EqualizerScreen(
         Spacer(Modifier.height(16.dp))
 
         // --- Ajuste fino de la banda seleccionada ---
-        if (band == null) {
+        if (penMode) {
+            PenPointCard(settings = settings, index = penSel, eq = eq)
+        } else if (band == null) {
             Text(
                 Str.get(R.string.eq_no_curves),
                 style = MaterialTheme.typography.bodyMedium,
@@ -377,6 +426,42 @@ fun EqualizerScreen(
                 },
                 accent = accent,
                 hint = Str.get(R.string.eq_q_hint)
+            )
+
+            // --- Mezcla con la curva de los puntos anteriores (como capas) ---
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(Str.get(R.string.eq_blend), style = MaterialTheme.typography.titleMedium)
+                HelpBadge(Str.get(R.string.eq_blend_help), Modifier.padding(start = 2.dp))
+                Spacer(Modifier.weight(1f))
+                // Capa: subir o bajar el punto en el orden de aplicación.
+                Text(
+                    Str.get(R.string.eq_layer, selected + 1, settings.bands.size),
+                    style = MaterialTheme.typography.labelLarge, color = ink.copy(alpha = 0.7f)
+                )
+                Spacer(Modifier.width(6.dp))
+                LayerButton(Icons.Rounded.KeyboardArrowUp, Str.get(R.string.eq_layer_up), selected > 0) {
+                    selectedRaw = eq.moveBand(selected, -1)
+                }
+                Spacer(Modifier.width(4.dp))
+                LayerButton(Icons.Rounded.KeyboardArrowDown, Str.get(R.string.eq_layer_down), selected < settings.bands.lastIndex) {
+                    selectedRaw = eq.moveBand(selected, 1)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            ChipRow(
+                items = com.melodia.app.audio.BlendMode.values().toList(),
+                selected = band.blend,
+                label = { it.label },
+                onSelect = { eq.setBlend(selected, it) }
+            )
+            LabeledSlider(
+                label = Str.get(R.string.eq_opacity),
+                valueText = "${(band.opacity * 100).roundToInt()} %",
+                fraction = band.opacity,
+                onFraction = { f -> eq.setOpacity(selected, (f * 100f).roundToInt() / 100f) },
+                accent = accent,
+                hint = Str.get(R.string.eq_opacity_hint)
             )
         }
 
@@ -1069,5 +1154,148 @@ private fun SaveProfileDialog(eq: EqualizerEngine, initial: String, onDismiss: (
                 )
             }
         }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Modos nuevos: mezcla por capas y pluma
+// ---------------------------------------------------------------------------
+
+/** Paramétrico (puntos) o Pluma (línea dibujada). */
+@Composable
+private fun EqModeSwitch(mode: com.melodia.app.audio.EqMode, onMode: (com.melodia.app.audio.EqMode) -> Unit, modifier: Modifier = Modifier) {
+    val accent = accentColor
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .weight(1f)
+                .glass(RoundedCornerShape(50), fill = 0.08f, border = 0.14f)
+                .padding(4.dp)
+        ) {
+            for (m in com.melodia.app.audio.EqMode.values()) {
+                val on = m == mode
+                val bg by animateColorAsState(if (on) accent else Color.Transparent, tween(260), label = "eqModeBg")
+                Text(
+                    Str.get(if (m == com.melodia.app.audio.EqMode.PEN) R.string.eq_mode_pen else R.string.eq_mode_param),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (on) accent.onAccent() else ink.copy(alpha = 0.8f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .weight(1f)
+                        .pressable { onMode(m) }
+                        .background(bg, RoundedCornerShape(50))
+                        .padding(vertical = 9.dp)
+                )
+            }
+        }
+        HelpBadge(Str.get(R.string.eq_mode_help), Modifier.padding(start = 4.dp))
+    }
+}
+
+/** Fila deslizable de opciones (modos de mezcla, tipos de punto). */
+@Composable
+private fun <T> ChipRow(items: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
+    val accent = accentColor
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+        items.forEachIndexed { i, it ->
+            val on = it == selected
+            if (i > 0) Spacer(Modifier.width(6.dp))
+            Text(
+                label(it),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (on) accent.onAccent() else ink.copy(alpha = 0.85f),
+                maxLines = 1,
+                modifier = Modifier
+                    .pressable { onSelect(it) }
+                    .then(
+                        if (on) Modifier.background(accent, RoundedCornerShape(50))
+                        else Modifier.glass(RoundedCornerShape(50), fill = 0.08f, border = 0.14f)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LayerButton(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(34.dp)
+            .alpha(if (enabled) 1f else 0.3f)
+            .pressable { if (enabled) onClick() }
+            .glass(CircleShape, fill = 0.1f, border = 0.18f),
+        contentAlignment = Alignment.Center
+    ) { Icon(icon, description, tint = ink, modifier = Modifier.size(20.dp)) }
+}
+
+/** Ajustes del punto elegido de la pluma. */
+@Composable
+private fun PenPointCard(settings: EqSettings, index: Int, eq: EqualizerEngine) {
+    val accent = accentColor
+    val p = settings.pen.getOrNull(index)
+    Column(
+        Modifier
+            .padding(horizontal = 16.dp)
+            .fillMaxWidth()
+            .alpha(if (settings.enabled) 1f else 0.4f)
+            .glass(RoundedCornerShape(32.dp), fill = 0.07f)
+            .padding(18.dp)
+    ) {
+        if (p == null) {
+            Text(
+                Str.get(R.string.pen_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+            return@Column
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(Str.get(R.string.pen_point_n, index + 1), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "${fmtHz(p.freqHz)} Hz · ${fmtDb(p.gainDb)} dB",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                Str.get(R.string.pen_remove),
+                style = MaterialTheme.typography.labelLarge,
+                color = accent,
+                modifier = Modifier
+                    .pressable { eq.removePenPoint(index) }
+                    .background(accent.copy(alpha = 0.14f), RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(Str.get(R.string.pen_kind), style = MaterialTheme.typography.titleMedium)
+            HelpBadge(Str.get(R.string.pen_kind_help), Modifier.padding(start = 2.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        ChipRow(
+            items = com.melodia.app.audio.PenKind.values().toList(),
+            selected = p.kind,
+            label = { it.label },
+            onSelect = { eq.setPenKind(index, it) }
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            Str.get(R.string.pen_clear),
+            style = MaterialTheme.typography.titleMedium,
+            color = ink,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .pressable { eq.clearPen() }
+                .glass(RoundedCornerShape(50), fill = 0.1f, border = 0.2f)
+                .padding(vertical = 12.dp)
+        )
     }
 }
