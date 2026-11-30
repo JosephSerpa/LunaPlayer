@@ -31,18 +31,20 @@ private class Release(val version: String, val es: List<String>, val en: List<St
 
 private val RELEASES = listOf(
     Release(
-        "2.11.0",
+        "2.11.0 – 2.11.1",
         listOf(
             "Ecualizador: cada punto tiene modo de mezcla, como las capas de Photoshop (Sumar, Restar, Multiplicar, Encima, Máximo y Mínimo), con opacidad y orden de capa.",
             "Nuevo modo Pluma: dibuja la línea del sonido como en Illustrator, con puntos de esquina, suaves o libres y manijas para curvarla.",
             "Las curvas que no se pueden hacer con filtros simples se imitan con 18 filtros ajustados automáticamente; la curva real se ve punteada.",
-            "Los perfiles, el ecualizador global y la copia de seguridad guardan los modos nuevos."
+            "Los perfiles, el ecualizador global y la copia de seguridad guardan los modos nuevos.",
+            "Ecualizador global: la música de Luna ya no se queda sin ecualizar en equipos como el FiiO M21. Mientras suena Luna se usa su propio ecualizador y el global se pausa; al pausar, vuelve a actuar en las demás apps."
         ),
         listOf(
             "Equalizer: each point has a blend mode, like Photoshop layers (Add, Subtract, Multiply, Over, Max and Min), with opacity and layer order.",
             "New Pen mode: draw the sound line like in Illustrator, with corner, smooth or free points and handles to curve it.",
             "Curves that simple filters can't make are recreated with 18 automatically fitted filters; the real curve is shown dotted.",
-            "Profiles, the global equalizer and backups keep the new modes."
+            "Profiles, the global equalizer and backups keep the new modes.",
+            "Global equalizer: Luna\'s music no longer loses its EQ on devices like the FiiO M21. While Luna plays it uses its own equalizer and the global one pauses; when you pause, it works on other apps again."
         )
     ),
     Release(

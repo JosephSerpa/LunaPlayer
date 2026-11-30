@@ -11,6 +11,8 @@ import android.media.audiofx.Equalizer
 class GlobalEq {
 
     private var eq: Equalizer? = null
+    /** En pausa mientras suena Luna player: su propio ecualizador ya se encarga (y es más preciso). */
+    private var suspended = false
 
     val active: Boolean get() = eq != null
 
@@ -20,7 +22,7 @@ class GlobalEq {
         return try {
             val e = Equalizer(1000, 0)
             eq = e
-            e.enabled = true
+            e.enabled = !suspended
             apply(settings)
             true
         } catch (_: Throwable) {
@@ -42,6 +44,12 @@ class GlobalEq {
             }
         } catch (_: Throwable) {
         }
+    }
+
+    /** Pausa (sin soltarlo) o reanuda el ecualizador del sistema. */
+    fun setSuspended(on: Boolean) {
+        suspended = on
+        try { eq?.enabled = !on } catch (_: Throwable) {}
     }
 
     fun stop() {

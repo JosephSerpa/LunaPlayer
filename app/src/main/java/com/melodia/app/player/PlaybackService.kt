@@ -99,6 +99,10 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         // Wi-Fi activo solo con música de la nube; y si la conexión falla, se reintenta sola.
+        // Ecualizador global: se pausa mientras suena Luna (su propio ecualizador ya actúa) y vuelve al pausar.
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) = equalizer.setAppPlaying(isPlaying)
+        })
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = updateWakeMode(player)
             override fun onPlayerError(error: PlaybackException) = recover(player, error)
@@ -191,6 +195,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        (application as com.melodia.app.MelodiaApp).equalizer.setAppPlaying(false)
         com.melodia.app.widget.PlayerWidget.stopped(this)
         mediaSession?.run {
             player.release()

@@ -48,6 +48,7 @@ class EqualizerEngine(private val context: Context) {
     fun setGlobal(on: Boolean): Boolean {
         if (on) {
             if (DapMode.active) return false
+            globalEq.setSuspended(appPlaying)
             if (!globalEq.start(_settings.value)) return false
             runCatching {
                 context.startForegroundService(android.content.Intent(context, GlobalEqService::class.java))
@@ -62,8 +63,20 @@ class EqualizerEngine(private val context: Context) {
         return true
     }
 
-    // El procesador propio se aparta si el global ya ecualiza todo (si no, la app sonaría ecualizada dos veces).
-    private fun forProcessor(s: EqSettings) = if (_global.value) s.copy(enabled = false) else s
+    // La música de Luna siempre pasa por su propio ecualizador (más preciso y con todos los modos), también
+    // con el global activo: hay equipos, como algunos DAP FiiO, que no aplican el ecualizador del sistema
+    // al audio de las apps. Para que no suene ecualizada dos veces, el global se pausa mientras Luna suena
+    // y vuelve a actuar sobre las demás apps al pausar.
+    private fun forProcessor(s: EqSettings) = s
+
+    @Volatile private var appPlaying = false
+
+    /** Lo avisa el servicio de reproducción al empezar o dejar de sonar. */
+    fun setAppPlaying(playing: Boolean) {
+        if (appPlaying == playing) return
+        appPlaying = playing
+        handler.post { globalEq.setSuspended(playing) }
+    }
 
     // --- Filtros que suenan ----------------------------------------------------
     // Paramétrico sumando: los puntos tal cual (como siempre). Mezclas o pluma: la curva se imita con

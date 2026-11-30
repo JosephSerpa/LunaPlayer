@@ -259,7 +259,7 @@
     <string name="eq_global_title">Ecualizador global</string>
     <string name="eq_global_sub">Aplica este ecualizador a todo el dispositivo</string>
     <string name="eq_global_notif">Ecualizador activo en todo el dispositivo</string>
-    <string name="eq_global_help">Afecta a todo lo que suena en este dispositivo: YouTube, Spotify, videos, juegos… Algunas apps o fabricantes lo ignoran. Es el ecualizador del sistema (por bandas), así que la curva se aproxima; para máxima precisión usa el modo normal.</string>
+    <string name="eq_global_help">Afecta a todo lo que suena en este dispositivo: YouTube, Spotify, videos, juegos… Algunas apps o fabricantes lo ignoran. Es el ecualizador del sistema (por bandas), así que la curva se aproxima; para máxima precisión usa el modo normal. Mientras suena Luna player, el global se pausa y la música de Luna usa su propio ecualizador (más preciso); al pausar, vuelve a actuar en las demás apps.</string>
     <string name="eq_global_warn_title">¿Activar el ecualizador global?</string>
     <string name="eq_global_warn">Se aplicará a todo el audio del dispositivo, en cualquier aplicación (YouTube, Spotify, videos, llamadas de medios…), no solo en Luna player.\n\nUsa el ecualizador del sistema Android: la curva se aproxima con sus bandas y algunas apps o fabricantes pueden ignorarlo. Mostrará una notificación mientras esté activo. Puedes desactivarlo cuando quieras.</string>
     <string name="eq_global_activate">Activar</string>

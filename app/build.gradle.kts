@@ -14,8 +14,8 @@ android {
         applicationId = "com.lunaplayer.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 253
-        versionName = "2.11.0"
+        versionCode = 254
+        versionName = "2.11.1"
 
         // Clave de la API de Last.fm (https://www.last.fm/api/account/create). Se lee de local.properties
         // (lastfm.key / lastfm.secret) o de las propiedades de Gradle; sin ellas, cada usuario puede poner la suya en Ajustes.

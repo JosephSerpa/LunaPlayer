@@ -161,8 +161,8 @@ fun TrackInfoDialog(current: NowPlaying, onDismiss: () -> Unit) {
             )
             // Todo lo que modifica la señal antes de salir.
             val steps = buildList {
-                if (eq.enabled && !globalEq) add(Str.get(R.string.ti_p_eq))
-                if (eq.enabled && globalEq) add(Str.get(R.string.ti_p_global))
+                // La música de Luna siempre usa su propio ecualizador (el global se pausa mientras suena).
+                if (eq.enabled) add(Str.get(R.string.ti_p_eq))
                 if (eq.enabled && eq.boostDb > 0.05f) add(Str.get(R.string.ti_p_boost, "%.1f".format(eq.boostDb)))
                 if (fx.enabled) add("Slow + Reverb (" + String.format(Locale.US, "%.2f×", fx.speed) + ")")
             }
